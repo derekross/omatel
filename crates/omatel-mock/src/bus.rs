@@ -11,6 +11,7 @@ const CONFIG: &str = r#"<!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-BUS Bu
 <busconfig>
   <type>omatel-test</type>
   <listen>unix:path=@PATH@</listen>
+  <servicedir>@SERVICES@</servicedir>
   <auth>EXTERNAL</auth>
   <policy context="default">
     <allow user="*"/>
@@ -23,7 +24,7 @@ const CONFIG: &str = r#"<!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-BUS Bu
 "#;
 
 pub struct PrivateBus {
-    _dir: tempfile::TempDir,
+    dir: tempfile::TempDir,
     child: Child,
     socket: PathBuf,
 }
@@ -35,7 +36,14 @@ impl PrivateBus {
         let dir = tempfile::Builder::new().prefix("omatel-bus-").tempdir()?;
         let socket = dir.path().join("bus");
         let config = dir.path().join("bus.conf");
-        std::fs::write(&config, CONFIG.replace("@PATH@", &socket.to_string_lossy()))?;
+        let services = dir.path().join("services");
+        std::fs::create_dir(&services)?;
+        std::fs::write(
+            &config,
+            CONFIG
+                .replace("@PATH@", &socket.to_string_lossy())
+                .replace("@SERVICES@", &services.to_string_lossy()),
+        )?;
         let child = Command::new("dbus-daemon")
             .arg("--nofork")
             .arg(format!("--config-file={}", config.display()))
@@ -43,11 +51,7 @@ impl PrivateBus {
             .stderr(Stdio::null())
             .spawn()
             .map_err(|e| anyhow::anyhow!("dbus-daemon (package dbus) is needed: {e}"))?;
-        let mut bus = PrivateBus {
-            _dir: dir,
-            child,
-            socket,
-        };
+        let mut bus = PrivateBus { dir, child, socket };
         let deadline = Instant::now() + Duration::from_secs(10);
         while !bus.socket.exists() {
             if Instant::now() > deadline || bus.child.try_wait()?.is_some() {
@@ -61,6 +65,24 @@ impl PrivateBus {
     /// The address to connect to (`unix:path=...`).
     pub fn address(&self) -> String {
         format!("unix:path={}", self.socket.display())
+    }
+
+    /// Make `name` D-Bus activatable on this bus (as callaudiod usually is):
+    /// it is listed by `ListActivatableNames`; starting it runs `false`.
+    pub async fn add_activatable(&self, name: &str) -> anyhow::Result<()> {
+        std::fs::write(
+            self.dir
+                .path()
+                .join("services")
+                .join(format!("{name}.service")),
+            format!("[D-BUS Service]\nName={name}\nExec=/bin/false\n"),
+        )?;
+        let conn = self.connect().await?;
+        zbus::fdo::DBusProxy::new(&conn)
+            .await?
+            .reload_config()
+            .await?;
+        Ok(())
     }
 
     /// A new connection to the bus.
