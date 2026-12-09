@@ -678,3 +678,16 @@ async fn do_not_disturb_silences_all_but_starred() {
     std::fs::write(&dnd, "{\"version\": 3, \"dnd\": false}\n").unwrap();
     assert!(r.phone.silenced_calls().await.unwrap().is_empty());
 }
+
+#[tokio::test]
+async fn audio_routing_with_activatable_callaudiod() {
+    let r = rig().await;
+    // callaudiod neither runs nor can be started: no routing.
+    assert!(!r.phone.audio_routing().await.unwrap());
+    // As usually installed: D-Bus activatable, not running until called.
+    r._session
+        .add_activatable("org.mobian_project.CallAudio")
+        .await
+        .unwrap();
+    assert!(r.phone.audio_routing().await.unwrap());
+}

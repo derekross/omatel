@@ -7,8 +7,10 @@
 //! - **callaudiod** (`org.mobian_project.CallAudio`) switches the audio
 //!   profile for a call, the speaker and the microphone mute. It belongs
 //!   to the call-audio phase (T4 of the telephony plan: earpiece mode, the
-//!   UCM verb, callaudiod). Until it runs, mute and the route are recorded
-//!   and reported, but change nothing (`AudioRouting` is false).
+//!   UCM verb, callaudiod). It is usually D-Bus activated: the first call
+//!   starts it. Without it (neither running nor activatable), mute and the
+//!   route are recorded and reported, but change nothing (`AudioRouting` is
+//!   false).
 
 use std::collections::HashMap;
 
@@ -52,9 +54,25 @@ pub(crate) async fn has_owner(conn: &Connection, name: &str) -> bool {
     dbus.name_has_owner(name).await.unwrap_or(false)
 }
 
+/// Whether `name` runs, or the bus starts it on the first call. callaudiod
+/// and feedbackd are usually D-Bus activatable: they only run once something
+/// calls them, so `NameHasOwner` alone says no right after boot.
+pub(crate) async fn can_reach(conn: &Connection, name: &str) -> bool {
+    if has_owner(conn, name).await {
+        return true;
+    }
+    let Ok(dbus) = zbus::fdo::DBusProxy::new(conn).await else {
+        return false;
+    };
+    dbus.list_activatable_names()
+        .await
+        .map(|names| names.iter().any(|n| n.as_str() == name))
+        .unwrap_or(false)
+}
+
 /// Start ringing; returns feedbackd's id to stop it with.
 pub async fn ring(session: &Connection) -> Option<u32> {
-    if !has_owner(session, "org.sigxcpu.Feedback").await {
+    if !can_reach(session, "org.sigxcpu.Feedback").await {
         tracing::info!("no feedbackd: the incoming call doesn't ring");
         return None;
     }
@@ -82,9 +100,9 @@ pub async fn stop_ring(session: &Connection, id: u32) {
     }
 }
 
-/// Whether call audio can be routed (callaudiod is running).
+/// Whether call audio can be routed (callaudiod runs or can be started).
 pub async fn routing_available(session: &Connection) -> bool {
-    has_owner(session, "org.mobian_project.CallAudio").await
+    can_reach(session, "org.mobian_project.CallAudio").await
 }
 
 /// Call mode on (1) or back to the default profile (0).
